@@ -203,7 +203,8 @@ proc requestRoutineInstance*(c: var SemContext; origin: SymId;
                             inferred: Table[SymId, Cursor];
                             info: NifLineInfo): ProcInstance
 
-proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg): bool
+proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
+                       allowResultInference = true): bool
 
 type
   TransformedCallSource = enum

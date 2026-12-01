@@ -911,7 +911,8 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
       inc i
     assert not f.hasMore
 
-proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg): bool =
+proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
+                       allowResultInference: bool): bool =
   ## looks for a converter from `arg` to `f`, returns `true` if found and
   ## sets `convMatch` to the match to the converter
   result = false
@@ -929,7 +930,7 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     let inferFromExpected = next >= converterCount
     if next == converterCount:
       # Preserve ordinary winners and ambiguity before trying the new rule.
-      if convMatches.len != 0 or cursorIsNil(f) or f.isDotToken or
+      if not allowResultInference or convMatches.len != 0 or cursorIsNil(f) or f.isDotToken or
           f.typeKind in {AutoT, VoidT} or containsGenericParams(f):
         break
     let index = if inferFromExpected: pending[next - converterCount] else: next
@@ -1276,7 +1277,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
             # can just instantiate here
             baseType = instantiateType(c, baseType, convMatch.inferred)
           newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: baseType)
-        elif tryConverterMatch(c, convMatch, f, arg):
+        elif tryConverterMatch(c, convMatch, f, arg, allowResultInference = idx == -1):
           inc converted
           var argBuf = createTokenBuf(16)
           argBuf.addParLe(HcallX, arg.n.info)
