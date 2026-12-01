@@ -912,10 +912,9 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
     assert not f.hasMore
 
 proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
-                       allowResultInference: bool): bool =
-  ## looks for a converter from `arg` to `f`, returns `true` if found and
-  ## sets `convMatch` to the match to the converter
-  result = false
+                       allowResultInference: bool): ConverterMatchKind =
+  ## Looks for a converter from `arg` to `f`. Only cmMatch sets convMatch.
+  result = cmNone
   let root = nominalRoot(f)
   if root == SymId(0) and LenientConvertersFeature notin c.features: return
   var converters = c.converters.getOrDefault(root)
@@ -1022,7 +1021,7 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
       convMatches.add inputMatch
   let idx = pickBestMatch(c, convMatches)
   if idx >= 0:
-    result = true
+    result = cmMatch
     # Move out of the seq instead of copying. Match's auto-derived `=dup`
     # would raw-bitcopy its TokenBuf fields (because TokenBuf has
     # `=copy.error.` and no usable `=dup`), aliasing the owner pointer
@@ -1030,6 +1029,11 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     # goes out of scope right after, so the wasMoved-zeroed slot's
     # destroy is a no-op.
     convMatch = ensureMove(convMatches[idx])
+  elif idx == -2:
+    result = cmAmbiguous
+  elif not allowResultInference and pending.len != 0 and not cursorIsNil(f) and
+      not f.isDotToken and f.typeKind notin {AutoT, VoidT} and not containsGenericParams(f):
+    result = cmNeedsExpected
 
 proc varargsHasConverter(t: Cursor): bool =
   var t = t
@@ -1239,75 +1243,86 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
   var idx = pickBestMatch(c, m, cs.flags)
 
   if idx < 0:
-    # try converters
-    var matchAdded = false
+    # Complete the old converter search across all overloads before extending
+    # inference. A newly usable converter must not change an existing winner
+    # or resolve an ordinary ambiguity.
+    let allowResultInference = idx == -1
     let L = m.len
     var csArgsOrig: seq[CallArg] = @[]
     if cs.hasNamedArgs:
       csArgsOrig = move cs.args
-    for mi in 0 ..< L:
-      if not m[mi].err: continue
-      var newMatch = createMatch(addr c, it.typ)
-      var newArgs: seq[CallArg] = @[]
-      var newArgBufs: seq[TokenBuf] = @[] # to keep alive
-      var param = skipProcTypeToParams(m[mi].fn.typ)
-      if cs.hasNamedArgs:
-        cs.args = orderArgs(newMatch, param, csArgsOrig)
-      assert param.isParamsTag
-      param = sub(param) # throwaway copy; bounds the walk under vpr
-      var ai = 0
-      var converted = 0 # arguments this retry wraps in a converter call
-      while param.hasMore:
-        # varargs not handled yet
-        if ai >= cs.args.len: break
-        let f = asLocal(param).typ
-        let isVarargs = f.typeKind == VarargsT
-        if not isVarargs:
-          skip param
-        var arg = cs.args[ai]
-        var convMatch = createMatch(addr c)
-        if isVarargs and varargsHasConverter(f) and tryVarargsConverter(c, convMatch, f, arg):
-          inc converted
-          # match already built call, just use it
-          let bufPos = newArgBufs.len
-          newArgBufs.add ensureMove(convMatch.args)
-          var baseType = f
-          inc baseType
-          if convMatch.genericConverter:
-            # can just instantiate here
-            baseType = instantiateType(c, baseType, convMatch.inferred)
-          newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: baseType)
-        elif tryConverterMatch(c, convMatch, f, arg, allowResultInference = idx == -1):
-          inc converted
-          var argBuf = createTokenBuf(16)
-          argBuf.addParLe(HcallX, arg.n.info)
-          argBuf.addSymUse(convMatch.fn.sym, arg.n.info)
-          if convMatch.refineArgType:
-            # empty openarray converter
-            newMatch.refineArgType = true
-          elif convMatch.genericConverter:
-            # instantiate after match
-            newMatch.genericConverter = true
-          argBuf.add convMatch.args
-          argBuf.addParRi()
-          let bufPos = newArgBufs.len
-          newArgBufs.add ensureMove(argBuf)
-          newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: convMatch.returnType)
-        else:
-          newArgs.add arg
-        inc ai
-      # surplus arguments must still reach `sigmatch` so that it reports
-      # "too many arguments" (#2617)
-      while ai < cs.args.len:
-        newArgs.add cs.args[ai]
-        inc ai
-      if converted > 0:
-        sigmatch(newMatch, m[mi].fn, newArgs, genericArgs)
-        newMatch.convertedArgs = converted
-        m.add newMatch
-        matchAdded = true
-    if matchAdded: # m.len != L
-      idx = pickBestMatch(c, m, cs.flags)
+    for pass in 0 .. 1:
+      var matchAdded = false
+      var needsResultInference = false
+      for mi in 0 ..< L:
+        if not m[mi].err: continue
+        var newMatch = createMatch(addr c, it.typ)
+        var newArgs: seq[CallArg] = @[]
+        var newArgBufs: seq[TokenBuf] = @[] # to keep alive
+        var param = skipProcTypeToParams(m[mi].fn.typ)
+        if cs.hasNamedArgs:
+          cs.args = orderArgs(newMatch, param, csArgsOrig)
+        assert param.isParamsTag
+        param = sub(param) # throwaway copy; bounds the walk under vpr
+        var ai = 0
+        var converted = 0 # arguments this retry wraps in a converter call
+        while param.hasMore:
+          # varargs not handled yet
+          if ai >= cs.args.len: break
+          let f = asLocal(param).typ
+          let isVarargs = f.typeKind == VarargsT
+          if not isVarargs:
+            skip param
+          var arg = cs.args[ai]
+          var convMatch = createMatch(addr c)
+          if isVarargs and varargsHasConverter(f) and tryVarargsConverter(c, convMatch, f, arg):
+            inc converted
+            # match already built call, just use it
+            let bufPos = newArgBufs.len
+            newArgBufs.add ensureMove(convMatch.args)
+            var baseType = f
+            inc baseType
+            if convMatch.genericConverter:
+              # can just instantiate here
+              baseType = instantiateType(c, baseType, convMatch.inferred)
+            newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: baseType)
+          else:
+            let status = tryConverterMatch(c, convMatch, f, arg, allowResultInference = pass == 1)
+            if status == cmNeedsExpected:
+              needsResultInference = true
+            if status == cmMatch:
+              inc converted
+              var argBuf = createTokenBuf(16)
+              argBuf.addParLe(HcallX, arg.n.info)
+              argBuf.addSymUse(convMatch.fn.sym, arg.n.info)
+              if convMatch.refineArgType:
+                # empty openarray converter
+                newMatch.refineArgType = true
+              elif convMatch.genericConverter:
+                # instantiate after match
+                newMatch.genericConverter = true
+              argBuf.add convMatch.args
+              argBuf.addParRi()
+              let bufPos = newArgBufs.len
+              newArgBufs.add ensureMove(argBuf)
+              newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: convMatch.returnType)
+            else:
+              newArgs.add arg
+          inc ai
+        # surplus arguments must still reach `sigmatch` so that it reports
+        # "too many arguments" (#2617)
+        while ai < cs.args.len:
+          newArgs.add cs.args[ai]
+          inc ai
+        if converted > 0:
+          sigmatch(newMatch, m[mi].fn, newArgs, genericArgs)
+          newMatch.convertedArgs = converted
+          m.add newMatch
+          matchAdded = true
+      if matchAdded:
+        idx = pickBestMatch(c, m, cs.flags)
+      if idx != -1 or not allowResultInference or not needsResultInference:
+        break
     if idx < 0 and cs.hasNamedArgs:
       # restore original args for error message generation:
       cs.args = csArgsOrig

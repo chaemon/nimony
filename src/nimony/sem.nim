@@ -203,8 +203,12 @@ proc requestRoutineInstance*(c: var SemContext; origin: SymId;
                             inferred: Table[SymId, Cursor];
                             info: NifLineInfo): ProcInstance
 
+type
+  ConverterMatchKind = enum
+    cmNone, cmMatch, cmNeedsExpected, cmAmbiguous
+
 proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
-                       allowResultInference = true): bool
+                       allowResultInference = true): ConverterMatchKind
 
 type
   TransformedCallSource = enum
@@ -268,7 +272,7 @@ proc commonType*(c: var SemContext; dest: var TokenBuf; it: var Item; argBegin: 
     # try converter
     var convMatch = createMatch(addr c)
     var convArg = CallArg(n: arg.n, typ: arg.typ)
-    if tryConverterMatch(c, convMatch, expected, convArg):
+    if tryConverterMatch(c, convMatch, expected, convArg) == cmMatch:
       # `arg.n` and `convArg.n` are cursors into `dest` (via `cursorAt`
       # earlier and the `=copy` into `convArg`). Each holds an rc ref on
       # the buffer's CursorOwner. Releasing them before we mutate `dest`
@@ -4514,7 +4518,7 @@ proc semBracket(c: var SemContext; dest: var TokenBuf, it: var Item; flags: set[
      UntypedT, TypedT, CstringT, PointerT, OrdinalT, PluginCallT:
     var convMatch = createMatch(addr c)
     let convArg = CallArg(n: orig, typ: it.typ)
-    if tryConverterMatch(c, convMatch, expected, convArg):
+    if tryConverterMatch(c, convMatch, expected, convArg) == cmMatch:
       discard "matching converter found (e.g. `toOpenArray`)"
     else:
       buildErr c, dest, info, "invalid expected type for array constructor: " & typeToString(expected)
