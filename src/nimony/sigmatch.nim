@@ -126,6 +126,10 @@ proc createMatch*(context: ptr SemContext; expected: TypeCursor = default(Cursor
         args: initTokenBuf(), typeArgs: initTokenBuf(),
         firstVarargPosition: -1, varargsEndPosition: -1)
 
+proc missingGenericParameters*(m: Match): bool =
+  ## The arguments matched, but the final viability check left a typevar unbound.
+  m.err and m.error.kind == CouldNotInferTypeVar
+
 proc error(m: var Match; k: MatchErrorKind; expected, got: Cursor)
 
 proc bindTypevar(m: var Match; fs: SymId; a: Cursor) =
@@ -3275,7 +3279,7 @@ proc allUninstantiable*(m: openArray[Match]): bool =
   ## candidate's "could not infer type for T" on its own instead.
   result = m.len > 0
   for i in 0..<m.len:
-    if not (m[i].err and m[i].error.kind == CouldNotInferTypeVar):
+    if not missingGenericParameters(m[i]):
       return false
 
 proc buildTypeArgs*(m: var Match) =

@@ -869,6 +869,12 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
                     " at " & arg.info.infoToStr
                 sigmatch convMatch, conv, [CallArg(n: arg, typ: origArgs[i].typ)], emptyNode(c)
                 # ^ could also use origArgs[i] directly but commonType would have to keep the expression alive
+                if missingGenericParameters(convMatch):
+                  var expected = asLocal(f).typ
+                  if m.inferred.len != 0 and containsGenericParams(expected):
+                    expected = instantiateType(c, expected, m.inferred)
+                  convMatch = createMatch(addr c, expected)
+                  sigmatch convMatch, conv, [CallArg(n: arg, typ: origArgs[i].typ)], emptyNode(c)
                 assert not convMatch.err
                 buildTypeArgs(convMatch)
                 if convMatch.err:
@@ -916,7 +922,19 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     for conv in c.converters.getOrDefault(SymId(0)):
       converters.add conv
   var convMatches: seq[Match] = @[]
-  for conv in items converters:
+  let converterCount = converters.len
+  var pending: seq[int] = @[]
+  var next = 0
+  while next < converterCount + pending.len:
+    let inferFromExpected = next >= converterCount
+    if next == converterCount:
+      # Preserve ordinary winners and ambiguity before trying the new rule.
+      if convMatches.len != 0 or cursorIsNil(f) or f.isDotToken or
+          f.typeKind in {AutoT, VoidT} or containsGenericParams(f):
+        break
+    let index = if inferFromExpected: pending[next - converterCount] else: next
+    inc next
+    let conv = converters[index]
     # f(a)
     # --> f(conv(a)) ?
     # conv's return type must match `f`.
@@ -926,7 +944,7 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     var fn = asRoutine(res.decl)
     assert fn.kind == ConverterY
 
-    var inputMatch = createMatch(addr c)
+    var inputMatch = createMatch(addr c, if inferFromExpected: f else: default(Cursor))
     let candidate = FnCandidate(kind: fn.kind, sym: conv, typ: fn.params)
 
     var isEmptyOpenArray = false
@@ -949,6 +967,8 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     # first match the input argument of `conv` so that the unification algorithm works as expected:
     sigmatch(inputMatch, candidate, [arg], emptyNode(c))
     if classifyMatch(inputMatch) notin {EqualMatch, GenericMatch, SubtypeMatch}:
+      if not inferFromExpected and missingGenericParameters(inputMatch):
+        pending.add index
       continue
     # use inputMatch.returnType here so the caller doesn't have to instantiate it again:
     if inputMatch.inferred.len != 0 and containsGenericParams(inputMatch.returnType):
