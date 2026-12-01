@@ -205,7 +205,7 @@ proc requestRoutineInstance*(c: var SemContext; origin: SymId;
 
 type
   ConverterMatchKind = enum
-    cmNone, cmMatch, cmNeedsExpected, cmAmbiguous
+    cmNone, cmMatch, cmNeedsExpected, cmNeedsTarget, cmAmbiguous
 
 proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
                        allowResultInference = true): ConverterMatchKind

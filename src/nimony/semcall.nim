@@ -1034,8 +1034,8 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
   elif idx == -2:
     result = cmAmbiguous
   elif not allowResultInference and pending.len != 0 and not cursorIsNil(f) and
-      not f.isDotToken and f.typeKind notin {AutoT, VoidT} and not containsGenericParams(f):
-    result = cmNeedsExpected
+      not f.isDotToken and f.typeKind notin {AutoT, VoidT}:
+    result = if containsGenericParams(f): cmNeedsTarget else: cmNeedsExpected
 
 proc varargsHasConverter(t: Cursor): bool =
   var t = t
@@ -1303,17 +1303,19 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
     # or resolve an ordinary ambiguity.
     let allowResultInference = idx == -1
     let L = m.len
+    var peerCandidates: seq[bool] = @[]
     var csArgsOrig: seq[CallArg] = @[]
     if cs.hasNamedArgs:
       csArgsOrig = move cs.args
     var runExpectedPass = false
     for pass in 0 .. 2:
       if pass == 1 and not runExpectedPass: continue
-      if pass == 2 and (cs.hasNamedArgs or c.converters.len == 0): break
+      if pass == 2 and (peerCandidates.len == 0 or cs.hasNamedArgs): break
       var matchAdded = false
       var needsResultInference = false
       for mi in 0 ..< L:
         if not m[mi].err: continue
+        if pass == 2 and not peerCandidates[mi]: continue
         var newMatch = createMatch(addr c, it.typ)
         var newArgs: seq[CallArg] = @[]
         var newArgBufs: seq[TokenBuf] = @[] # to keep alive
@@ -1328,6 +1330,8 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         param = sub(param) # throwaway copy; bounds the walk under vpr
         var ai = 0
         var converted = 0 # arguments this retry wraps in a converter call
+        var needsPeerTarget = false
+        var ambiguousConverters = false
         while param.hasMore:
           # varargs not handled yet
           if ai >= cs.args.len: break
@@ -1365,6 +1369,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
             let status = tryConverterMatch(c, convMatch, f, arg, allowResultInference = pass != 0)
             if status == cmNeedsExpected:
               needsResultInference = true
+            elif status == cmNeedsTarget:
+              needsPeerTarget = true
+            elif status == cmAmbiguous:
+              ambiguousConverters = true
             if status == cmMatch:
               inc converted
               var argBuf = createTokenBuf(16)
@@ -1389,6 +1397,12 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         while ai < cs.args.len:
           newArgs.add cs.args[ai]
           inc ai
+        if pass == 0 and needsPeerTarget and not ambiguousConverters and
+            cs.args.len == 2 and not cs.hasNamedArgs:
+          # Only this overload's unresolved converter result justifies a peer
+          # retry. Preserve old converter ambiguity and unrelated failures.
+          if peerCandidates.len == 0: peerCandidates.setLen(L)
+          peerCandidates[mi] = true
         if converted > 0:
           sigmatch(newMatch, m[mi].fn, newArgs, genericArgs)
           newMatch.convertedArgs = converted
