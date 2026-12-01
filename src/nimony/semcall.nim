@@ -1143,6 +1143,55 @@ proc calleeName(cs: CallState; sym: SymId): string =
   ## A qualified callee (`m.f`, `E.a`) leaves `fnName` unset (no attached-routine lookup); `sym` names it.
   pool.strings[if cs.fnName != StrId(0): cs.fnName else: symToIdent(sym)]
 
+proc collectCallerBindings(c: var SemContext; fn: FnCandidate; args: openArray[CallArg];
+                           genericArgs: Cursor): Table[SymId, Cursor] =
+  # Research scope: two already typed positional arguments and simple nominal
+  # formals. Never solve a computed static expression backwards or use an
+  # uninstantiated caller's variables as if they were concrete types.
+  if args.len != 2 or fn.kind notin {ProcY, FuncY} or fn.sym == SymId(0) or
+      fn.fromConcept or c.inGenericDefinition != 0 or c.inTypeInst != 0:
+    return
+  var variables = initHashSet[SymId]()
+  for (v, kind, elemType) in genericParams(fn.sym):
+    if kind == TypevarY and not elemType.isDotToken: return
+    variables.incl v
+  if variables.len == 0: return
+  var formals: array[2, TypeCursor]
+  var param = sub(skipProcTypeToParams(fn.typ))
+  for i in 0 .. 1:
+    if not param.hasMore: return
+    let p = asLocal(param)
+    if not p.val.isDotToken or p.typ.typeKind != InvokeT: return
+    formals[i] = p.typ
+    var typeArg = sub(p.typ)
+    skip typeArg # nominal head
+    while typeArg.hasMore:
+      if containsGenericParams(typeArg) and
+          (not typeArg.isSymbol or typeArg.symId notin variables):
+        return
+      skip typeArg
+    skip param
+  if param.hasMore: return
+
+  var collected = createMatch(addr c)
+  collected.fn = fn
+  matchTypevars(collected, fn, genericArgs)
+  if collected.err: return
+  for i in 0 .. 1:
+    let actual = args[i].typ
+    if cursorIsNil(actual) or containsGenericParams(actual) or
+        nominalRoot(formals[i]) != nominalRoot(actual):
+      continue
+    var trial = createMatch(addr c)
+    trial.inferred = collected.inferred
+    var formal = formals[i]
+    typematch(trial, formal, Item(n: args[i].n, typ: actual))
+    if classifyMatch(trial) notin {EqualMatch, GenericMatch}: return
+    for v in trial.inferred.keys:
+      if v notin variables: return
+    collected.inferred = trial.inferred
+  result = collected.inferred
+
 proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState) =
   # Everything the candidate collection below writes to `dest` is a
   # diagnostic ("attempt to call routine", a symchoice element that cannot be
@@ -1251,7 +1300,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
     var csArgsOrig: seq[CallArg] = @[]
     if cs.hasNamedArgs:
       csArgsOrig = move cs.args
-    for pass in 0 .. 1:
+    var runExpectedPass = false
+    for pass in 0 .. 2:
+      if pass == 1 and not runExpectedPass: continue
+      if pass == 2 and (cs.hasNamedArgs or c.converters.len == 0): break
       var matchAdded = false
       var needsResultInference = false
       for mi in 0 ..< L:
@@ -1262,6 +1314,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         var param = skipProcTypeToParams(m[mi].fn.typ)
         if cs.hasNamedArgs:
           cs.args = orderArgs(newMatch, param, csArgsOrig)
+        var callerBindings: Table[SymId, Cursor]
+        if pass == 2:
+          callerBindings = collectCallerBindings(c, m[mi].fn, cs.args, genericArgs)
+          if callerBindings.len == 0: continue
         assert param.isParamsTag
         param = sub(param) # throwaway copy; bounds the walk under vpr
         var ai = 0
@@ -1269,7 +1325,9 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         while param.hasMore:
           # varargs not handled yet
           if ai >= cs.args.len: break
-          let f = asLocal(param).typ
+          var f = asLocal(param).typ
+          if pass == 2 and containsGenericParams(f):
+            f = instantiateType(c, f, callerBindings)
           let isVarargs = f.typeKind == VarargsT
           if not isVarargs:
             skip param
@@ -1287,7 +1345,7 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
               baseType = instantiateType(c, baseType, convMatch.inferred)
             newArgs.add CallArg(n: beginRead(newArgBufs[bufPos]), typ: baseType)
           else:
-            let status = tryConverterMatch(c, convMatch, f, arg, allowResultInference = pass == 1)
+            let status = tryConverterMatch(c, convMatch, f, arg, allowResultInference = pass != 0)
             if status == cmNeedsExpected:
               needsResultInference = true
             if status == cmMatch:
@@ -1321,7 +1379,9 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
           matchAdded = true
       if matchAdded:
         idx = pickBestMatch(c, m, cs.flags)
-      if idx != -1 or not allowResultInference or not needsResultInference:
+      if pass == 0:
+        runExpectedPass = needsResultInference
+      if idx != -1 or not allowResultInference:
         break
     if idx < 0 and cs.hasNamedArgs:
       # restore original args for error message generation:
