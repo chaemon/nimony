@@ -1394,9 +1394,16 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         runExpectedPass = needsResultInference
       if idx != -1 or not allowResultInference:
         break
-    if idx < 0 and cs.hasNamedArgs:
-      # restore original args for error message generation:
-      cs.args = csArgsOrig
+    if cs.hasNamedArgs:
+      if idx < 0:
+        # restore original args for error message generation:
+        cs.args = csArgsOrig
+      else:
+        # Final converter instantiation needs this callee's original argument
+        # types, not the ordering left by the last attempted overload.
+        var selectedOrder = createMatch(addr c)
+        cs.args = orderArgs(selectedOrder, skipProcTypeToParams(m[idx].fn.typ), csArgsOrig)
+        assert not selectedOrder.err
 
   if idx >= 0:
     dest.addParLe(cs.callNode.tagId, cs.callNodeInfo)
