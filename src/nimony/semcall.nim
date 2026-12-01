@@ -1332,6 +1332,17 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
           if not isVarargs:
             skip param
           var arg = cs.args[ai]
+          if pass != 0 and not isVarargs and not containsGenericParams(f):
+            # The extended rule must not insert a new self-converter around
+            # an argument that already fits. Keep the established search in
+            # pass 0 unchanged; the full sigmatch still checks this argument.
+            var direct = createMatch(addr c)
+            var formal = f
+            typematch(direct, formal, Item(n: arg.n, typ: arg.typ))
+            if not direct.err:
+              newArgs.add arg
+              inc ai
+              continue
           var convMatch = createMatch(addr c)
           if isVarargs and varargsHasConverter(f) and tryVarargsConverter(c, convMatch, f, arg):
             inc converted
