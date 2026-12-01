@@ -370,7 +370,7 @@ proc isConceptInvocation*(f: Cursor): bool
 proc matchConceptInvocation(m: var Match; f: Cursor; a: Cursor): bool
 proc singleArg(m: var Match; f: var Cursor; arg: CallArg)
 proc sigmatch*(m: var Match; fn: FnCandidate; args: openArray[CallArg];
-               explicitTypeVars: Cursor)
+               explicitTypeVars: Cursor; onlyOwnResultBindings = false)
 
 type LinearMatchFlag = enum
   ExactBits ## do not normalize bits
@@ -3226,7 +3226,7 @@ proc anArgIsStillUntyped(args: openArray[CallArg]): bool =
     if not cursorIsNil(a.typ) and a.typ.typeKind == AutoT: return true
 
 proc sigmatch*(m: var Match; fn: FnCandidate; args: openArray[CallArg];
-               explicitTypeVars: Cursor; onlyOwnResultBindings = false) =
+               explicitTypeVars: Cursor; onlyOwnResultBindings: bool) =
   assert fn.kind != NoSym or fn.sym == SymId(0)
   m.fn = fn
   matchTypevars m, fn, explicitTypeVars
