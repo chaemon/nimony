@@ -3204,10 +3204,10 @@ proc inferTypevarsFromExpected(m: var Match; onlyOwnResultBindings: bool) =
   typematch(rtMatch, rt, Item(n: emptyNode(m.context[]), typ: m.expected))
   if not rtMatch.err and classifyMatch(rtMatch) in {EqualMatch, GenericMatch}:
     if onlyOwnResultBindings:
-      # An enclosing generic parameter is rigid here. Validate the complete
-      # result relation before merging any new converter-owned bindings.
+      # An enclosing generic parameter is rigid here, including bindings
+      # seeded by input matching. Validate before merging any result bindings.
       for v in rtMatch.inferred.keys:
-        if not m.inferred.hasKey(v) and v notin m.tvars:
+        if v notin m.tvars:
           return
     # `bindTypevar` rather than assigning `inferred` wholesale: it is what keeps
     # `unboundTvars` — the count the caller is about to test — honest.
