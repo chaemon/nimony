@@ -3184,7 +3184,7 @@ proc matchTypevars*(m: var Match; fn: FnCandidate; explicitTypeVars: Cursor) =
       # aka there are explicit type vars on a non-generic routine
       m.error0 RoutineIsNotGeneric
 
-proc inferTypevarsFromExpected(m: var Match) =
+proc inferTypevarsFromExpected(m: var Match; onlyOwnResultBindings: bool) =
   ## Last chance to bind a generic routine's leftover typevars: unify its
   ## return type with the type the call site expects — `let r: Result[int,
   ## string] = ok(5)` infers `E` that way, as `ok`'s argument only mentions
@@ -3203,6 +3203,12 @@ proc inferTypevarsFromExpected(m: var Match) =
   var rt = m.returnType
   typematch(rtMatch, rt, Item(n: emptyNode(m.context[]), typ: m.expected))
   if not rtMatch.err and classifyMatch(rtMatch) in {EqualMatch, GenericMatch}:
+    if onlyOwnResultBindings:
+      # An enclosing generic parameter is rigid here. Validate the complete
+      # result relation before merging any new converter-owned bindings.
+      for v in rtMatch.inferred.keys:
+        if not m.inferred.hasKey(v) and v notin m.tvars:
+          return
     # `bindTypevar` rather than assigning `inferred` wholesale: it is what keeps
     # `unboundTvars` — the count the caller is about to test — honest.
     for v, inf in rtMatch.inferred:
@@ -3220,7 +3226,7 @@ proc anArgIsStillUntyped(args: openArray[CallArg]): bool =
     if not cursorIsNil(a.typ) and a.typ.typeKind == AutoT: return true
 
 proc sigmatch*(m: var Match; fn: FnCandidate; args: openArray[CallArg];
-               explicitTypeVars: Cursor) =
+               explicitTypeVars: Cursor; onlyOwnResultBindings = false) =
   assert fn.kind != NoSym or fn.sym == SymId(0)
   m.fn = fn
   matchTypevars m, fn, explicitTypeVars
@@ -3255,7 +3261,7 @@ proc sigmatch*(m: var Match; fn: FnCandidate; args: openArray[CallArg];
     # which instantiates that default expression and matches it against the
     # formal (`proc foo6[T](x: T = 3)` called as `foo6()` infers `T` from the
     # `3`). Hence `insertedParam` bows out here.
-    inferTypevarsFromExpected m
+    inferTypevarsFromExpected(m, onlyOwnResultBindings)
     if m.unboundTvars > 0:
       # A typevar still unbound now is one that nothing will ever bind, so the
       # candidate cannot be instantiated — and a candidate that cannot be

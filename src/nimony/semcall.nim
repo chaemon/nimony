@@ -874,7 +874,8 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
                   if m.inferred.len != 0 and containsGenericParams(expected):
                     expected = instantiateType(c, expected, m.inferred)
                   convMatch = createMatch(addr c, expected)
-                  sigmatch convMatch, conv, [CallArg(n: arg, typ: origArgs[i].typ)], emptyNode(c)
+                  sigmatch convMatch, conv, [CallArg(n: arg, typ: origArgs[i].typ)], emptyNode(c),
+                    onlyOwnResultBindings = true
                 assert not convMatch.err
                 buildTypeArgs(convMatch)
                 if convMatch.err:
@@ -965,7 +966,8 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
       inputMatch.inferred = returnTypeMatch.inferred
 
     # first match the input argument of `conv` so that the unification algorithm works as expected:
-    sigmatch(inputMatch, candidate, [arg], emptyNode(c))
+    sigmatch(inputMatch, candidate, [arg], emptyNode(c),
+             onlyOwnResultBindings = inferFromExpected)
     if classifyMatch(inputMatch) notin {EqualMatch, GenericMatch, SubtypeMatch}:
       if not inferFromExpected and missingGenericParameters(inputMatch):
         pending.add index
