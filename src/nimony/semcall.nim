@@ -1143,11 +1143,11 @@ proc calleeName(cs: CallState; sym: SymId): string =
   ## A qualified callee (`m.f`, `E.a`) leaves `fnName` unset (no attached-routine lookup); `sym` names it.
   pool.strings[if cs.fnName != StrId(0): cs.fnName else: symToIdent(sym)]
 
-proc collectCallerBindings(c: var SemContext; fn: FnCandidate; args: openArray[CallArg];
-                           genericArgs: Cursor): Table[SymId, Cursor] =
-  # Research scope: two already typed positional arguments and simple nominal
-  # formals. Never solve a computed static expression backwards or use an
-  # uninstantiated caller's variables as if they were concrete types.
+proc collectCallerDestination(c: var SemContext; fn: FnCandidate; args: openArray[CallArg];
+                              genericArgs: Cursor): TypeCursor =
+  # A successful ground peer supplies an existing destination. Keep this
+  # bounded rule to identical simple nominal formals; do not instantiate
+  # unused formal types or solve static expressions backwards.
   if args.len != 2 or fn.kind notin {ProcY, FuncY} or fn.sym == SymId(0) or
       fn.fromConcept or c.inGenericDefinition != 0 or c.inTypeInst != 0:
     return
@@ -1164,23 +1164,25 @@ proc collectCallerBindings(c: var SemContext; fn: FnCandidate; args: openArray[C
     if not p.val.isDotToken or p.typ.typeKind != InvokeT: return
     formals[i] = p.typ
     var typeArg = sub(p.typ)
-    skip typeArg # nominal head
+    skip typeArg
     while typeArg.hasMore:
       if containsGenericParams(typeArg) and
           (not typeArg.isSymbol or typeArg.symId notin variables):
         return
       skip typeArg
     skip param
-  if param.hasMore: return
+  if param.hasMore or not sameTrees(formals[0], formals[1]) or
+      not containsGenericParams(formals[0]): return
 
   var collected = createMatch(addr c)
   collected.fn = fn
   matchTypevars(collected, fn, genericArgs)
   if collected.err: return
+  var destination = default(TypeCursor)
   for i in 0 .. 1:
     let actual = args[i].typ
-    if cursorIsNil(actual) or containsGenericParams(actual) or
-        nominalRoot(formals[i]) != nominalRoot(actual):
+    if cursorIsNil(actual) or (not actual.isSymbol and actual.typeKind != InvokeT) or
+        containsGenericParams(actual) or nominalRoot(formals[i]) != nominalRoot(actual):
       continue
     var trial = createMatch(addr c)
     trial.inferred = collected.inferred
@@ -1190,7 +1192,9 @@ proc collectCallerBindings(c: var SemContext; fn: FnCandidate; args: openArray[C
     for v in trial.inferred.keys:
       if v notin variables: return
     collected.inferred = trial.inferred
-  result = collected.inferred
+    destination = actual
+  # This cursor belongs to an original CallArg, not a local matching buffer.
+  result = destination
 
 proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: var CallState) =
   # Everything the candidate collection below writes to `dest` is a
@@ -1314,10 +1318,10 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
         var param = skipProcTypeToParams(m[mi].fn.typ)
         if cs.hasNamedArgs:
           cs.args = orderArgs(newMatch, param, csArgsOrig)
-        var callerBindings: Table[SymId, Cursor]
+        var callerDestination = default(TypeCursor)
         if pass == 2:
-          callerBindings = collectCallerBindings(c, m[mi].fn, cs.args, genericArgs)
-          if callerBindings.len == 0: continue
+          callerDestination = collectCallerDestination(c, m[mi].fn, cs.args, genericArgs)
+          if cursorIsNil(callerDestination): continue
         assert param.isParamsTag
         param = sub(param) # throwaway copy; bounds the walk under vpr
         var ai = 0
@@ -1326,8 +1330,8 @@ proc resolveOverloads(c: var SemContext; dest: var TokenBuf; it: var Item; cs: v
           # varargs not handled yet
           if ai >= cs.args.len: break
           var f = asLocal(param).typ
-          if pass == 2 and containsGenericParams(f):
-            f = instantiateType(c, f, callerBindings)
+          if pass == 2:
+            f = callerDestination
           let isVarargs = f.typeKind == VarargsT
           if not isVarargs:
             skip param
