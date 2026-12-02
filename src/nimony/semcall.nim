@@ -924,7 +924,7 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
     assert not f.hasMore
 
 proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
-                       allowResultInference: bool): ConverterMatchKind =
+                       allowResultInference: bool = true): ConverterMatchKind =
   ## Looks for a converter from `arg` to `f`. Only cmMatch sets convMatch.
   result = cmNone
   let root = nominalRoot(f)

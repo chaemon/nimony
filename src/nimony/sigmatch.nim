@@ -3226,7 +3226,7 @@ proc anArgIsStillUntyped(args: openArray[CallArg]): bool =
     if not cursorIsNil(a.typ) and a.typ.typeKind == AutoT: return true
 
 proc sigmatch*(m: var Match; fn: FnCandidate; args: openArray[CallArg];
-               explicitTypeVars: Cursor; onlyOwnResultBindings: bool) =
+               explicitTypeVars: Cursor; onlyOwnResultBindings: bool = false) =
   assert fn.kind != NoSym or fn.sym == SymId(0)
   m.fn = fn
   matchTypevars m, fn, explicitTypeVars
