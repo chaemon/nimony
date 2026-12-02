@@ -370,7 +370,7 @@ proc isConceptInvocation*(f: Cursor): bool
 proc matchConceptInvocation(m: var Match; f: Cursor; a: Cursor): bool
 proc singleArg(m: var Match; f: var Cursor; arg: CallArg)
 proc sigmatch*(m: var Match; fn: FnCandidate; args: openArray[CallArg];
-               explicitTypeVars: Cursor; onlyOwnResultBindings = false)
+               explicitTypeVars: Cursor; onlyOwnResultBindings: bool = false)
 
 type LinearMatchFlag = enum
   ExactBits ## do not normalize bits

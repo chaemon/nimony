@@ -208,7 +208,7 @@ type
     cmNone, cmMatch, cmNeedsExpected, cmNeedsTarget, cmAmbiguous
 
 proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, arg: CallArg;
-                       allowResultInference = true): ConverterMatchKind
+                       allowResultInference: bool = true): ConverterMatchKind
 
 type
   TransformedCallSource = enum

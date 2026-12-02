@@ -761,8 +761,8 @@ proc isDeterminedConverterType(t: TypeCursor): bool =
     not containsGenericParams(t)
 
 proc canCompleteConverterInput(c: SemContext; t: TypeCursor): bool =
-  # A routine's generic body retains this application as AtX. Type instances
-  # and genuinely unfinished (auto/void) input expressions do not use it.
+  # A generic definition retains this application as AtX until substitution.
+  # Type instances and unfinished (auto/void) inputs do not use this fallback.
   not cursorIsNil(t) and not t.isDotToken and t.typeKind notin {AutoT, VoidT} and
     (not containsGenericParams(t) or (c.inGenericDefinition > 0 and c.inTypeInst == 0))
 
