@@ -1160,6 +1160,7 @@ proc calleeName(cs: CallState; sym: SymId): string =
 
 proc collectCallerDestination(c: var SemContext; fn: FnCandidate; args: openArray[CallArg];
                               genericArgs: Cursor): TypeCursor =
+  result = default(TypeCursor)
   # A successful ground peer supplies an existing destination. Keep this
   # bounded rule to identical simple nominal formals; do not instantiate
   # unused formal types or solve static expressions backwards.
@@ -1171,7 +1172,7 @@ proc collectCallerDestination(c: var SemContext; fn: FnCandidate; args: openArra
     if kind == TypevarY and not elemType.isDotToken: return
     variables.incl v
   if variables.len == 0: return
-  var formals: array[2, TypeCursor]
+  var formals = default(array[2, TypeCursor])
   var param = sub(skipProcTypeToParams(fn.typ))
   for i in 0 .. 1:
     if not param.hasMore: return
