@@ -760,6 +760,12 @@ proc isDeterminedConverterType(t: TypeCursor): bool =
   not cursorIsNil(t) and not t.isDotToken and t.typeKind notin {AutoT, VoidT} and
     not containsGenericParams(t)
 
+proc canCompleteConverterInput(c: SemContext; t: TypeCursor): bool =
+  # A routine's generic body retains this application as AtX. Type instances
+  # and genuinely unfinished (auto/void) input expressions do not use it.
+  not cursorIsNil(t) and not t.isDotToken and t.typeKind notin {AutoT, VoidT} and
+    (not containsGenericParams(t) or (c.inGenericDefinition > 0 and c.inTypeInst == 0))
+
 proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; origArgs: openArray[CallArg]) =
   if not (m.genericConverter or m.refineArgType or m.insertedParam):
     dest.add m.args
@@ -877,7 +883,7 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
                   var expected = asLocal(f).typ
                   if m.inferred.len != 0 and containsGenericParams(expected):
                     expected = instantiateType(c, expected, m.inferred)
-                  if isDeterminedConverterType(expected) and isDeterminedConverterType(origArgs[i].typ):
+                  if isDeterminedConverterType(expected) and canCompleteConverterInput(c, origArgs[i].typ):
                     convMatch = createMatch(addr c, expected)
                     sigmatch convMatch, conv, [CallArg(n: arg, typ: origArgs[i].typ)], emptyNode(c),
                       onlyOwnResultBindings = true
@@ -935,10 +941,10 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     let inferFromExpected = next >= converterCount
     if next == converterCount:
       # Preserve ordinary winners and ambiguity before trying the new rule.
-      # A generic input would leave a converter instance containing outer
-      # variables in the emitted call, even when its result is determined.
+      # Generic routine bodies keep an AtX application for outer substitution;
+      # other inputs still have to be determined before this fallback.
       if not allowResultInference or convMatches.len != 0 or
-          not isDeterminedConverterType(f) or not isDeterminedConverterType(arg.typ):
+          not isDeterminedConverterType(f) or not canCompleteConverterInput(c, arg.typ):
         break
     let index = if inferFromExpected: pending[next - converterCount] else: next
     inc next
@@ -1040,7 +1046,7 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
     convMatch = ensureMove(convMatches[idx])
   elif idx == -2:
     result = cmAmbiguous
-  elif not allowResultInference and pending.len != 0 and isDeterminedConverterType(arg.typ) and not cursorIsNil(f) and
+  elif not allowResultInference and pending.len != 0 and canCompleteConverterInput(c, arg.typ) and not cursorIsNil(f) and
       not f.isDotToken and f.typeKind notin {AutoT, VoidT}:
     result = if containsGenericParams(f): cmNeedsTarget else: cmNeedsExpected
 
