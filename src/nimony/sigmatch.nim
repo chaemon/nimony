@@ -3184,6 +3184,31 @@ proc matchTypevars*(m: var Match; fn: FnCandidate; explicitTypeVars: Cursor) =
       # aka there are explicit type vars on a non-generic routine
       m.error0 RoutineIsNotGeneric
 
+proc canInferConverterExpected*(c: SemContext; t: TypeCursor): bool =
+  if cursorIsNil(t) or t.isDotToken or t.typeKind in {AutoT, VoidT}: return false
+  if not containsGenericParams(t): return true
+  # Only direct, unbounded type parameters of the current proc are rigid
+  # destinations here. Unbound callee parameters and static expressions are
+  # not information supplied by the surrounding generic definition.
+  if c.inGenericDefinition == 0 or c.inTypeInst != 0 or c.routine == nil or
+      c.routine.kind != ProcY or c.routine.conceptBounds.len != 0 or
+      t.typeKind != InvokeT:
+    return false
+  var owned = initHashSet[SymId]()
+  for (v, kind, elemType) in genericParams(c.routine.sym):
+    if kind == TypevarY and elemType.isDotToken:
+      owned.incl v
+  if owned.len == 0: return false
+  var arg = sub(t)
+  if not arg.isSymbol: return false
+  skip arg # nominal type constructor
+  var count = 0
+  while arg.hasMore:
+    if not arg.isSymbol or arg.symId notin owned: return false
+    inc count
+    skip arg
+  result = count != 0
+
 proc inferTypevarsFromExpected(m: var Match; onlyOwnResultBindings: bool) =
   ## Last chance to bind a generic routine's leftover typevars: unify its
   ## return type with the type the call site expects — `let r: Result[int,
@@ -3196,7 +3221,15 @@ proc inferTypevarsFromExpected(m: var Match; onlyOwnResultBindings: bool) =
   ## much later — is left untouched.
   if m.fn.kind notin RoutineKinds or m.fn.sym == SymId(0): return
   if cursorIsNil(m.expected) or m.expected.isDotToken or
-     m.expected.typeKind in {AutoT, VoidT} or containsGenericParams(m.expected): return
+     m.expected.typeKind in {AutoT, VoidT}: return
+  if containsGenericParams(m.expected):
+    if not onlyOwnResultBindings or
+        not canInferConverterExpected(m.context[], m.expected): return
+    # The experimental symbolic rule never proves a new constraint and never
+    # infers a static parameter from a non-ground destination.
+    for (v, kind, elemType) in genericParams(m.fn.sym):
+      if not m.inferred.hasKey(v) and
+          (kind != TypevarY or not elemType.isDotToken): return
   if cursorIsNil(m.returnType) or m.returnType.isDotToken: return
   var rtMatch = createMatch(m.context)
   rtMatch.inferred = m.inferred # seed with the bindings already found from args

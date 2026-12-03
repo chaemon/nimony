@@ -756,10 +756,6 @@ proc considerTypeboundOps(c: var SemContext; m: var seq[Match]; fnName: StrId; a
       m.add createMatch(addr c, expected)
       sigmatchNamedArgs(m[^1], candidate, args, genericArgs, hasNamedArgs)
 
-proc isDeterminedConverterType(t: TypeCursor): bool =
-  not cursorIsNil(t) and not t.isDotToken and t.typeKind notin {AutoT, VoidT} and
-    not containsGenericParams(t)
-
 proc canCompleteConverterInput(c: SemContext; t: TypeCursor): bool =
   # A generic definition retains this application as AtX until substitution.
   # Type instances and unfinished (auto/void) inputs do not use this fallback.
@@ -883,7 +879,7 @@ proc addArgsInstConverters(c: var SemContext; dest: var TokenBuf; m: var Match; 
                   var expected = asLocal(f).typ
                   if m.inferred.len != 0 and containsGenericParams(expected):
                     expected = instantiateType(c, expected, m.inferred)
-                  if isDeterminedConverterType(expected) and canCompleteConverterInput(c, origArgs[i].typ):
+                  if canInferConverterExpected(c, expected) and canCompleteConverterInput(c, origArgs[i].typ):
                     convMatch = createMatch(addr c, expected)
                     sigmatch convMatch, conv, [CallArg(n: arg, typ: origArgs[i].typ)], emptyNode(c),
                       onlyOwnResultBindings = true
@@ -944,7 +940,7 @@ proc tryConverterMatch(c: var SemContext; convMatch: var Match; f: TypeCursor, a
       # Generic routine bodies keep an AtX application for outer substitution;
       # other inputs still have to be determined before this fallback.
       if not allowResultInference or convMatches.len != 0 or
-          not isDeterminedConverterType(f) or not canCompleteConverterInput(c, arg.typ):
+          not canInferConverterExpected(c, f) or not canCompleteConverterInput(c, arg.typ):
         break
     let index = if inferFromExpected: pending[next - converterCount] else: next
     inc next
